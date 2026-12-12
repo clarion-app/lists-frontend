@@ -1,65 +1,60 @@
 # @clarion-app/lists-frontend
 
-A frontend application for managing lists (TODO lists, grocery lists, etc.) using React, Redux Toolkit, and Tailwind CSS.
-
-## Table of Contents
-
-- [Installation](#installation)
-- [Usage](#usage)
-- [Development](#development)
-- [Build](#build)
-- [API](#api)
-- [Routes](#routes)
-- [Menu](#menu)
-- [License](#license)
+A frontend for managing lists (TODO lists, grocery lists, etc.) using React and Redux Toolkit Query. It talks to `clarion-app/lists-backend`.
 
 ## Installation
 
-To install the dependencies, run the following command:
+`@clarion-app/frontend-base` is not on the npm registry, so a plain `npm install` fails. Install with node 22's npm, linking the workspace copy:
 
 ```bash
-npm install
+npm install --no-save --legacy-peer-deps ../frontend-base
 ```
 
-## Usage
-To build the project for production, run:
+## Build and test
 
 ```bash
 npm run build
+npm test
 ```
 
-The build artifacts will be stored in the `dist` directory.
+The build writes to `dist/` and leaves out the tests and `src/testing/`. The tests (vitest, jsdom, Testing Library) render the manifest's routes and the List screen with a fake transport behind a mocked `createBaseQuery`.
 
 ## API
 
-The frontend communicates with the backend API using the `listsApi` module. The base URL for the API is `/api/clarion-app/lists`.
+The `listsApi` slice (reducer path `listsApi`) talks to `/api/clarion-app/lists`:
 
-The `listsApi` module provides the following endpoints:
+- `getLists`: all lists with their items.
+- `getList`: one list by id, its items in the server's order.
+- `createList`: creates a list.
+- `updateList`: saves a list whole (the Lists screen uses it to rename a list, name only).
+- `deleteList`: removes a list.
+- `cloneList`: clones a list.
+- `addItem({ listId, name })`: `POST /lists/{listId}/items`, adds one item at the end.
+- `renameItem({ listId, itemId, name })`: `PATCH /lists/{listId}/items/{itemId}`, renames one item.
+- `removeItem({ listId, itemId })`: `DELETE /lists/{listId}/items/{itemId}`, removes one item.
 
-- `getLists`: Fetches all lists.
-- `getList`: Fetches a specific list by ID.
-- `createList`: Creates a new list.
-- `updateList`: Updates a specific list by ID.
-- `deleteList`: Deletes a specific list by ID.
-- `cloneList`: Clones a specific list by ID.
+The three single-item endpoints refetch the list whether they succeed or fail, so the screen always shows the list as it is saved.
 
 ## Routes
 
-The application includes the following routes:
+- `/clarion-app/lists`: all lists (create, rename, clone, delete).
+- `/clarion-app/lists/:id`: one list and its items.
 
-- `/clarion-app/lists`: Displays a list of all lists.
-- `/clarion-app/lists/:name`: Displays a specific list by name.
+## List screen
+
+- Items are shown in the order the server sends; the screen never sorts them.
+- Adding, renaming and removing an item each send one request for that item only; the screen never re-sends the whole list.
+- A blank name (`An item needs a name.`) or a name over 255 characters (`A name can be at most 255 characters.`, counted in characters, so an emoji counts as one) is refused on the screen without a request, shown under the input it concerns. The inputs have no length limit of their own, so a pasted name is never cut.
+- When a change fails, one alert says `The item was not added.` / `…renamed.` / `…removed.` followed by the server's message or `The connection failed.`, and the list is fetched again. The host's error toast appears as well.
 
 ## Menu
-
-The application includes a menu entry for managing lists:
 
 - **List Manager**
   - **Lists**: `/clarion-app/lists`
 
 ## License
 
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for more information.
+This project is licensed under the MIT License.
 
 ## Author
 
