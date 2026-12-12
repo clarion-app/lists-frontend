@@ -23,5 +23,10 @@
   },
   "include": [
     "./src/**/*"
+  ],
+  "exclude": [
+    "./src/**/*.test.*",
+    "./src/test-setup.ts",
+    "./src/testing/**"
   ]
 }

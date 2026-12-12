@@ -4,7 +4,7 @@
   "description": "",
   "main": "dist/index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "vitest run",
     "build": "rm -rf dist; tsc"
   },
   "repository": {
@@ -23,7 +23,14 @@
     "typescript": "^5.4.5"
   },
   "devDependencies": {
-    "@types/react": "^18.3.2"
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^14.3.1",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/react": "^18.3.2",
+    "@types/react-dom": "^18.3.0",
+    "jsdom": "^29.0.1",
+    "react-dom": "^18.3.1",
+    "vitest": "^4.1.2"
   },
   "customFields": {
     "clarion": {
