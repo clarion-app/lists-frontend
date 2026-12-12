@@ -126,15 +126,22 @@ const DROP_LINE = {
 } as const;
 
 /**
- * The items with the done states the person made shown over them: an id the
- * overlay names takes its time (done) or null (not done).
+ * A done state shown over the cached list: whether the item is done and when.
+ * The two are kept apart because the server can answer an item as done with
+ * no time (a stored time it cannot read).
  */
-function withShownDone(items: ListItemType[], shownDone: Map<string, string | null> | null): ListItemType[] {
+type ShownDone = { done: boolean; doneAt: string | null };
+
+/**
+ * The items with the done states the person made shown over them: an id the
+ * overlay names takes its done state and time.
+ */
+function withShownDone(items: ListItemType[], shownDone: Map<string, ShownDone> | null): ListItemType[] {
   if (shownDone === null) return items;
   return items.map((item) => {
-    if (!shownDone.has(item.id)) return item;
-    const doneAt = shownDone.get(item.id) ?? null;
-    return { ...item, done: doneAt !== null, done_at: doneAt };
+    const shown = shownDone.get(item.id);
+    if (shown === undefined) return item;
+    return { ...item, done: shown.done, done_at: shown.done ? shown.doneAt : null };
   });
 }
 
@@ -160,8 +167,8 @@ const List = () => {
   const [uncheckAll] = useUncheckAllMutation();
   /** The order the person made, shown over the cached list until the server's answer can be shown. */
   const [shownOrder, setShownOrder] = useState<string[] | null>(null);
-  /** The done states the person made (item id → time, or null for not done), shown the same way. */
-  const [shownDone, setShownDone] = useState<Map<string, string | null> | null>(null);
+  /** The done states the person made (item id → done and time), shown the same way. */
+  const [shownDone, setShownDone] = useState<Map<string, ShownDone> | null>(null);
   /** Changes made but not yet sent, in the order made. */
   const queue = useRef<QueuedChange[]>([]);
   const sending = useRef(false);
@@ -290,7 +297,11 @@ const List = () => {
           // Show the last answer as it is until the list in the cache can be trusted to match it.
           const request = currentListRequest();
           setShownOrder(result.data.items.map((item) => item.id));
-          setShownDone(new Map(result.data.items.map((item) => [item.id, item.done_at ?? null])));
+          setShownDone(
+            new Map(
+              result.data.items.map((item) => [item.id, { done: item.done === true, doneAt: item.done_at ?? null }]),
+            ),
+          );
           setSettling({ requestId: request.requestId, wasInFlight: request.inFlight, refetched: false });
         }
       }
@@ -316,7 +327,9 @@ const List = () => {
   const toggleDone = (item: ListItemType) => {
     if (!list) return;
     const nowDone = item.done !== true;
-    setShownDone((current) => new Map(current ?? []).set(item.id, nowDone ? new Date().toISOString() : null));
+    setShownDone((current) =>
+      new Map(current ?? []).set(item.id, { done: nowDone, doneAt: nowDone ? new Date().toISOString() : null }),
+    );
     setSettling(null);
     queue.current.push({ kind: nowDone ? 'check' : 'uncheck', listId: list.id, itemId: item.id });
     void sendChanges();
@@ -333,7 +346,7 @@ const List = () => {
     if (!list) return;
     focusAfterQuestion.current = 'progress';
     setUncheckAllAsked(null);
-    setShownDone(new Map(items.map((item) => [item.id, null])));
+    setShownDone(new Map(items.map((item) => [item.id, { done: false, doneAt: null }])));
     setSettling(null);
     queue.current.push({ kind: 'uncheckAll', listId: list.id });
     void sendChanges();

@@ -531,6 +531,69 @@ describe('List screen: checking items off', () => {
     expect(getCount()).toBe(3);
   });
 
+  it('keeps an item the server answers as done without a readable time checked while an older read is answered', async () => {
+    // A stored completion time the server cannot read is answered as done, with no time.
+    const withUnreadableMilk = (items: Item[]) => {
+      const list = listOf(items);
+      list.items = list.items.map((i) => (i.id === MILK.id ? { ...i, done: true, done_at: null } : i));
+      list.progress = { done: list.items.filter((i) => i.done).length, total: list.items.length };
+      return list;
+    };
+    fakeBackend.on('GET', LIST_URL, () => ({ status: 200, data: withUnreadableMilk(serverItems) }));
+    const { user } = await renderList();
+    expect(box('Milk', 1, 3).checked, 'Milk is shown checked').toBe(true);
+    expect(isStruck('Milk'), 'Milk is struck through').toBe(true);
+    expect(doneTime('Milk', 1, 3), 'Milk shows no time').toBeNull();
+    expect(progressText()).toBe('1 of 3 done');
+
+    const heldGets: Array<{ held: HeldReply; answer: Item[] }> = [];
+    fakeBackend.on('GET', LIST_URL, () => {
+      const held = holdReply();
+      heldGets.push({ held, answer: serverItems.map((i) => ({ ...i })) });
+      return held.promise;
+    });
+    fakeBackend.on('PATCH', `${ITEMS_URL}/${BREAD.id}`, (request) => {
+      const name = (request.body as { name: string }).name;
+      serverItems = serverItems.map((i) => (i.id === BREAD.id ? { ...i, name } : i));
+      return { status: 200, data: { id: BREAD.id, name } };
+    });
+    fakeBackend.onPattern('POST', CHECK_PATH, (request) => {
+      const reply = checkOnServer(request);
+      return reply.status === 200 ? { status: 200, data: withUnreadableMilk(serverItems) } : reply;
+    });
+
+    // A rename makes the screen read the list again; that answer is held.
+    await user.click(screen.getAllByRole('button', { name: 'Edit' })[2]);
+    const renameInput = screen.getByDisplayValue('Bread');
+    await user.clear(renameInput);
+    await user.type(renameInput, 'Brown bread');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(heldGets).toHaveLength(1));
+
+    // A check of Eggs is answered while that read is still unanswered: the
+    // answer still says Milk is done.
+    await user.click(box('Eggs', 2, 3));
+    await waitFor(() => expect(changes()).toHaveLength(1));
+    await settle();
+    expect(box('Milk', 1, 3).checked, 'Milk is still shown checked after the answer').toBe(true);
+    expect(isStruck('Milk'), 'Milk is still struck through after the answer').toBe(true);
+    expect(box('Eggs', 2, 3).checked).toBe(true);
+    expect(progressText()).toBe('2 of 3 done');
+
+    // The older read answers, then the fresh one; Milk stays checked throughout.
+    heldGets[0].held.resolve({ status: 200, data: withUnreadableMilk(heldGets[0].answer) });
+    await settle();
+    expect(box('Milk', 1, 3).checked, 'Milk is still shown checked after the older read').toBe(true);
+    expect(progressText()).toBe('2 of 3 done');
+    await waitFor(() => expect(heldGets).toHaveLength(2));
+    heldGets[1].held.resolve({ status: 200, data: withUnreadableMilk(serverItems) });
+    await settle();
+    expect(box('Milk', 1, 3).checked).toBe(true);
+    expect(doneTime('Milk', 1, 3), 'Milk still shows no time').toBeNull();
+    expectDoneAt('Eggs', 2, 3, '2026-12-12T15:30:00Z');
+    expect(progressText()).toBe('2 of 3 done');
+  });
+
   // -----------------------------------------------------------------
   // failure: said, undone, the changes not yet sent dropped
   // -----------------------------------------------------------------
