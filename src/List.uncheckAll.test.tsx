@@ -370,6 +370,45 @@ describe('List screen: Uncheck all', () => {
   // other lists and the Lists screen
   // -----------------------------------------------------------------
 
+  it('a question left open when another list is opened on the same screen is closed, never asked of that list', async () => {
+    const hardware: Item[] = [
+      { id: '90000000-0000-4000-8000-000000000001', name: 'Nails', done_at: EARLIER },
+      { id: '90000000-0000-4000-8000-000000000002', name: 'Screws', done_at: null },
+      { id: '90000000-0000-4000-8000-000000000003', name: 'Glue', done_at: null },
+    ];
+    fakeBackend.on('GET', OTHER_URL, () => ({ status: 200, data: listOf(hardware, OTHER_ID, 'Hardware') }));
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={[`/clarion-app/lists/${LIST_ID}`]}>
+        <Provider store={createTestStore()}>
+          <Link to={`/clarion-app/lists/${OTHER_ID}`}>Open Hardware</Link>
+          <Routes>
+            <Route path={PATH} element={<List />} />
+          </Routes>
+        </Provider>
+      </MemoryRouter>,
+    );
+    await screen.findByText('Milk');
+    await openQuestion(user);
+    expect(dialog()).toHaveAccessibleName(QUESTION_3);
+
+    // The same route with another id: the host keeps the same screen mounted.
+    await user.click(screen.getByText('Open Hardware'));
+    await screen.findByText('Nails');
+    await waitFor(() => expect(progressText()).toBe('1 of 3 done'));
+
+    expect(
+      screen.queryByRole('alertdialog'),
+      'no question carried over to Hardware (it would name Hardware with Groceries\' count)',
+    ).not.toBeInTheDocument();
+    expect(opener()).toBeEnabled();
+    expect(writes(), 'nothing is sent').toEqual([]);
+
+    // Asked again on Hardware, the question names Hardware and its own count.
+    await openQuestion(user);
+    expect(dialog()).toHaveAccessibleName('Uncheck all items in "Hardware"? This clears 1 check mark.');
+  });
+
   it('leaves another list alone, and the Lists screen shows the cleared count at once on coming back', async () => {
     const hardware: Item[] = [
       { id: '90000000-0000-4000-8000-000000000001', name: 'Nails', done_at: EARLIER },

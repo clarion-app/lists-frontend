@@ -184,8 +184,14 @@ const List = () => {
   const [refusal, setRefusal] = useState<{ input: 'add' | 'rename'; message: string } | null>(null);
   /** The last failed change, until the next successful one. */
   const [failure, setFailure] = useState<string | null>(null);
-  /** While Uncheck all is being asked about: how many check marks were shown when it was asked. */
-  const [uncheckAllAsked, setUncheckAllAsked] = useState<number | null>(null);
+  /**
+   * While Uncheck all is being asked about: the list it was asked of and how
+   * many check marks were shown when it was asked. The host keeps this screen
+   * mounted when another list is opened on it, so the question belongs to its
+   * own list only.
+   */
+  const [asked, setUncheckAllAsked] = useState<{ listId: string; count: number } | null>(null);
+  const uncheckAllAsked = asked !== null && asked.listId === id ? asked.count : null;
   /** Where focus goes once the Uncheck all question has closed. */
   const focusAfterQuestion = useRef<'opener' | 'progress' | null>(null);
   const uncheckAllOpener = useRef<HTMLButtonElement>(null);
@@ -360,6 +366,8 @@ const List = () => {
       questionCancel.current?.focus();
       return;
     }
+    // A question of another list (left open when this one was opened) is dropped.
+    if (asked !== null) setUncheckAllAsked(null);
     const target = focusAfterQuestion.current;
     focusAfterQuestion.current = null;
     if (target === 'opener') uncheckAllOpener.current?.focus();
@@ -448,7 +456,7 @@ const List = () => {
         type="button"
         ref={uncheckAllOpener}
         disabled={doneCount === 0}
-        onClick={() => setUncheckAllAsked(doneCount)}
+        onClick={() => setUncheckAllAsked({ listId: id!, count: doneCount })}
         className="button is-small"
       >
         Uncheck all

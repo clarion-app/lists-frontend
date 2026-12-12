@@ -1,7 +1,9 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
-import { screen, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { Provider } from 'react-redux';
+import { MemoryRouter, Routes, Route, Link } from 'react-router-dom';
 
 /**
  * Checking items off on the List screen. Each item has a native checkbox named
@@ -32,7 +34,7 @@ vi.mock('./config', async () => (await import('./testing/fakeBackend')).configMo
 vi.mock('@clarion-app/frontend-base', async () => (await import('./testing/fakeBackend')).frontendBaseMock());
 
 import { fakeBackend, connectionFailure, holdReply, type FakeReply, type FakeRequest, type HeldReply } from './testing/fakeBackend';
-import { renderAtRoute } from './testing/renderWithStore';
+import { createTestStore, renderAtRoute } from './testing/renderWithStore';
 
 const exportsOfIndex: Record<string, unknown> = await import('./index');
 const List = exportsOfIndex['List'] as React.ComponentType;
@@ -755,6 +757,62 @@ describe('List screen: checking items off', () => {
     await user.click(screen.getAllByRole('button', { name: 'Delete' })[1]);
     await waitFor(() => expect(shownNames()).toEqual(['Milk', 'Bread', 'Jam']));
     expect(progressText()).toBe('0 of 3 done');
+  });
+
+  it('while a check is unanswered, shows Done with this browser\'s own time, then the server\'s', async () => {
+    const pending = holdChecks();
+    const { user } = await renderList();
+
+    const before = Date.now();
+    await user.click(box('Eggs', 2, 3));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    const after = Date.now();
+
+    expect(pending[0].held.resolved).toBe(false);
+    const shown = doneTime('Eggs', 2, 3);
+    expect(shown, 'Eggs shows when it was done before the server answers').not.toBeNull();
+    const browserTime = Date.parse(shown!.dateTime);
+    expect(browserTime, 'the time is this browser\'s time of the click').toBeGreaterThanOrEqual(before);
+    expect(browserTime, 'the time is this browser\'s time of the click').toBeLessThanOrEqual(after);
+    expect(shown!.text).toBe(shownTime(shown!.dateTime));
+    expect(shown!.rowText).toContain(`Done ${shownTime(shown!.dateTime)}`);
+
+    pending[0].held.resolve(checkOnServer(pending[0].request));
+    await waitFor(() => expect(doneTime('Eggs', 2, 3)?.dateTime).toBe('2026-12-12T15:30:00Z'));
+    expectDoneAt('Eggs', 2, 3, '2026-12-12T15:30:00Z');
+  });
+
+  it('reads the list again each time the screen is opened, so a check made elsewhere shows even when the list is cached', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={[`/clarion-app/lists/${LIST_ID}`]}>
+        <Provider store={createTestStore()}>
+          <Link to="/elsewhere">Go elsewhere</Link>
+          <Link to={`/clarion-app/lists/${LIST_ID}`}>Open the list</Link>
+          <Routes>
+            <Route path={PATH} element={<List />} />
+            <Route path="/elsewhere" element={<div data-testid="elsewhere" />} />
+          </Routes>
+        </Provider>
+      </MemoryRouter>,
+    );
+    await screen.findAllByText('Milk');
+    expect(getCount()).toBe(1);
+    expectNotDone('Eggs', 2, 3);
+
+    await user.click(screen.getByText('Go elsewhere'));
+    await screen.findByTestId('elsewhere');
+
+    // Checked on another node; this node has received it.
+    serverItems[1].done_at = EARLIER;
+
+    await user.click(screen.getByText('Open the list'));
+    await screen.findAllByText('Milk');
+
+    await waitFor(() => expect(getCount(), 'the list is read again on opening, although it is cached').toBe(2));
+    await waitFor(() => expect(box('Eggs', 2, 3).checked).toBe(true));
+    expectDoneAt('Eggs', 2, 3, EARLIER);
+    expect(progressText()).toBe('1 of 3 done');
   });
 
   it('shows No items on an empty list', async () => {
