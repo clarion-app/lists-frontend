@@ -45,7 +45,7 @@ The three single-item endpoints refetch the list whether they succeed or fail, s
 - Items are shown in the order the server sends; the screen never sorts them.
 - Adding, renaming and removing an item each send one request for that item only; the screen never re-sends the whole list.
 - A blank name (`An item needs a name.`) or a name over 255 characters (`A name can be at most 255 characters.`, counted in characters, so an emoji counts as one) is refused on the screen without a request, shown under the input it concerns. The inputs have no length limit of their own, so a pasted name is never cut.
-- When a change fails, one alert says `The item was not added.` / `…renamed.` / `…removed.` followed by the server's message or `The connection failed.`, and the list is fetched again. The host's error toast appears as well.
+- When a change fails, one alert says `The item was not added.` / `…renamed.` / `…removed.` followed by the server's message or `The connection failed.`, and the list is fetched again. The host's error toast appears as well. If that fetch fails too, the alert still shows: with no answer from the server (connection down) the list last loaded stays on screen; when the server refuses it (the list was removed elsewhere) that list is no longer shown.
 
 ## Menu
 

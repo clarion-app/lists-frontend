@@ -131,7 +131,23 @@ const List = () => {
   };
 
   if (isLoading) return <div>Loading...</div>;
-  if (error) return <div>Error: {error.toString()}</div>;
+  // A refetch that got no answer (the connection dropped, say) keeps the list
+  // last loaded, so the screen still shows it with the "not saved" alert. A
+  // refetch the server refused (the list was removed elsewhere) no longer
+  // shows that list as saved, but still says the change was not saved.
+  const serverRefused = typeof (error as { status?: unknown } | undefined)?.status === 'number';
+  if (error && (!list || list.id !== id || serverRefused)) {
+    return (
+      <div>
+        {failure !== null && (
+          <p role="alert" className="notification is-danger is-light">
+            {failure}
+          </p>
+        )}
+        <div>Error: {error.toString()}</div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed-grid has-2-cols">

@@ -456,6 +456,37 @@ describe('List screen', () => {
     expect(screen.getByText('Bread')).toBeInTheDocument();
   });
 
+  it('when the connection is down, the refetch fails too: still says the change was not saved and keeps showing the saved list', async () => {
+    const { user } = await renderList();
+    // From now on every request fails without an answer, the list's refetch included.
+    fakeBackend.on('DELETE', `${ITEMS_URL}/${MILK.id}`, connectionFailure());
+    fakeBackend.on('GET', LIST_URL, connectionFailure());
+    const getsBefore = getCount();
+
+    await attempt(user, 'remove');
+
+    await waitFor(() => expect(getCount()).toBeGreaterThan(getsBefore));
+    await waitFor(() => expect(alerts()).toHaveLength(1));
+    expect(alerts()[0].textContent).toBe('The item was not removed. The connection failed.');
+    expect(shownNames()).toEqual(['Milk', 'Bread', 'Apples']);
+    expect(screen.getAllByRole('button', { name: 'Delete' })).toHaveLength(3);
+  });
+
+  it('when the list was removed elsewhere, says the change was not saved and no longer shows the removed list', async () => {
+    const { user } = await renderList();
+    const gone = { status: 404, data: { message: 'No list with this id.' } };
+    fakeBackend.on('PATCH', `${ITEMS_URL}/${BREAD.id}`, gone);
+    fakeBackend.on('GET', LIST_URL, gone);
+    const getsBefore = getCount();
+
+    await attempt(user, 'rename');
+
+    await waitFor(() => expect(getCount()).toBeGreaterThan(getsBefore));
+    await waitFor(() => expect(screen.queryByText('Milk')).not.toBeInTheDocument());
+    expect(alerts().map((a) => a.textContent)).toEqual(['The item was not renamed. No list with this id.']);
+    expect(screen.queryAllByRole('button', { name: 'Delete' })).toHaveLength(0);
+  });
+
   it('clears the failure alert after the next successful change', async () => {
     failWith('remove', connectionFailure());
     fakeBackend.on('POST', ITEMS_URL, (request) => {
