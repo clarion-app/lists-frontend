@@ -6,11 +6,14 @@ import {
   useDeleteListMutation,
   ListType,
 } from "./listsApi";
+import { listProgress, progressText } from "./progress";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 const Lists = () => {
-  const { data: lists, error, isLoading } = useGetListsQuery(null);
+  const { data: lists, error, isLoading } = useGetListsQuery(null, {
+    refetchOnMountOrArgChange: true,
+  });
   const [createList] = useCreateListMutation();
   const [updateList] = useUpdateListMutation();
   const [cloneList] = useCloneListMutation();
@@ -101,6 +104,9 @@ const Lists = () => {
                 <a key={list.id} href="#" onClick={() => navigate("/clarion-app/lists/" + list.id)}>
                   {list.name}
                 </a>
+                <span className="ml-2" data-testid={`progress-${list.id}`}>
+                  {progressText(listProgress(list))}
+                </span>
               </div>
               <div className="cell">
                 <button

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useStore } from 'react-redux';
+import { progressText } from './progress';
 import {
   listsApi,
   useGetListQuery,
@@ -8,6 +9,9 @@ import {
   useRenameItemMutation,
   useRemoveItemMutation,
   useMoveItemMutation,
+  useCheckItemMutation,
+  useUncheckItemMutation,
+  useUncheckAllMutation,
   type ListItemType,
   type MovePlace,
 } from './listsApi';
@@ -21,9 +25,32 @@ const NOT_SAVED = {
   rename: 'The item was not renamed.',
   remove: 'The item was not removed.',
   move: 'The item was not moved.',
+  check: 'The item was not checked off.',
+  uncheck: 'The item was not unchecked.',
+  uncheckAll: 'The check marks were not cleared.',
 } as const;
 
 type Change = keyof typeof NOT_SAVED;
+
+/**
+ * A change sent through the one queue: moves and check marks go to the server
+ * one at a time, in the order the person made them.
+ */
+type QueuedChange =
+  | { kind: 'move'; listId: string; itemId: string; place: MovePlace }
+  | { kind: 'check'; listId: string; itemId: string }
+  | { kind: 'uncheck'; listId: string; itemId: string }
+  | { kind: 'uncheckAll'; listId: string };
+
+/** How a completion time is shown: the date and the time of day, in the person's own zone and language. */
+const DONE_TIME_FORMAT: Intl.DateTimeFormatOptions & { dateStyle: 'medium'; timeStyle: 'short' } = {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+};
+
+function doneTimeText(doneAt: string): string {
+  return new Date(doneAt).toLocaleString(undefined, DONE_TIME_FORMAT);
+}
 
 /**
  * Why a name cannot be sent, or null when it can. Length is counted in
@@ -99,7 +126,20 @@ const DROP_LINE = {
 } as const;
 
 /**
- * After the moves have all been answered, the list request that might still
+ * The items with the done states the person made shown over them: an id the
+ * overlay names takes its time (done) or null (not done).
+ */
+function withShownDone(items: ListItemType[], shownDone: Map<string, string | null> | null): ListItemType[] {
+  if (shownDone === null) return items;
+  return items.map((item) => {
+    if (!shownDone.has(item.id)) return item;
+    const doneAt = shownDone.get(item.id) ?? null;
+    return { ...item, done: doneAt !== null, done_at: doneAt };
+  });
+}
+
+/**
+ * After the changes have all been answered, the list request that might still
  * bring an older order: the one current when the last answer was written.
  * Its result is from before that answer whenever it was still in flight then.
  */
@@ -107,16 +147,23 @@ type Settling = { requestId: string | undefined; wasInFlight: boolean; refetched
 
 const List = () => {
   const { id } = useParams<{ id: string }>();
-  const { data: list, error, isLoading, requestId, isFetching, refetch } = useGetListQuery(id!);
+  const { data: list, error, isLoading, requestId, isFetching, refetch } = useGetListQuery(id!, {
+    refetchOnMountOrArgChange: true,
+  });
   const store = useStore();
   const [addItem] = useAddItemMutation();
   const [renameItem] = useRenameItemMutation();
   const [removeItem] = useRemoveItemMutation();
   const [moveItem] = useMoveItemMutation();
+  const [checkItem] = useCheckItemMutation();
+  const [uncheckItem] = useUncheckItemMutation();
+  const [uncheckAll] = useUncheckAllMutation();
   /** The order the person made, shown over the cached list until the server's answer can be shown. */
   const [shownOrder, setShownOrder] = useState<string[] | null>(null);
-  /** Moves made but not yet sent, in the order made. */
-  const queue = useRef<Array<{ listId: string; itemId: string; place: MovePlace }>>([]);
+  /** The done states the person made (item id → time, or null for not done), shown the same way. */
+  const [shownDone, setShownDone] = useState<Map<string, string | null> | null>(null);
+  /** Changes made but not yet sent, in the order made. */
+  const queue = useRef<QueuedChange[]>([]);
   const sending = useRef(false);
   const [settling, setSettling] = useState<Settling | null>(null);
   /** The move control to focus after a move made with it. */
@@ -192,7 +239,8 @@ const List = () => {
     succeeded();
   };
 
-  const items = inShownOrder(list?.items ?? [], shownOrder);
+  const items = withShownDone(inShownOrder(list?.items ?? [], shownOrder), shownDone);
+  const doneCount = items.filter((item) => item.done === true).length;
 
   /** The list request in the store right now (the hook's copy may not have re-rendered yet). */
   const currentListRequest = () => {
@@ -200,25 +248,41 @@ const List = () => {
     return { requestId: state.requestId, inFlight: state.status === 'pending' };
   };
 
-  const sendMoves = async () => {
+  const send = (change: QueuedChange) => {
+    switch (change.kind) {
+      case 'move':
+        return moveItem(change);
+      case 'check':
+        return checkItem(change);
+      case 'uncheck':
+        return uncheckItem(change);
+      case 'uncheckAll':
+        return uncheckAll(change);
+    }
+  };
+
+  const sendChanges = async () => {
     if (sending.current) return;
     sending.current = true;
     try {
       while (queue.current.length > 0) {
         const next = queue.current.shift()!;
-        const result = await moveItem(next);
+        const result = await send(next);
         if ('error' in result) {
-          // The moves still waiting were made on top of this one.
+          // The changes still waiting were made on top of this one.
           queue.current = [];
           setShownOrder(null);
+          setShownDone(null);
           setSettling(null);
-          setFailure(failureText('move', result.error));
+          setFailure(failureText(next.kind, result.error));
           return;
         }
         succeeded();
         if (queue.current.length === 0) {
+          // Show the last answer as it is until the list in the cache can be trusted to match it.
           const request = currentListRequest();
           setShownOrder(result.data.items.map((item) => item.id));
+          setShownDone(new Map(result.data.items.map((item) => [item.id, item.done_at ?? null])));
           setSettling({ requestId: request.requestId, wasInFlight: request.inFlight, refetched: false });
         }
       }
@@ -236,8 +300,18 @@ const List = () => {
     if (next.join('\n') === order.join('\n')) return;
     setShownOrder(next);
     setSettling(null);
-    queue.current.push({ listId: list.id, itemId, place: placeAt(next, newIndex) });
-    void sendMoves();
+    queue.current.push({ kind: 'move', listId: list.id, itemId, place: placeAt(next, newIndex) });
+    void sendChanges();
+  };
+
+  /** Show `item` checked (with this browser's time until the answer gives the node's) or unchecked at once, and queue the change. */
+  const toggleDone = (item: ListItemType) => {
+    if (!list) return;
+    const nowDone = item.done !== true;
+    setShownDone((current) => new Map(current ?? []).set(item.id, nowDone ? new Date().toISOString() : null));
+    setSettling(null);
+    queue.current.push({ kind: nowDone ? 'check' : 'uncheck', listId: list.id, itemId: item.id });
+    void sendChanges();
   };
 
   const moveOnePlace = (itemId: string, index: number, direction: Direction) => {
@@ -245,21 +319,24 @@ const List = () => {
     setFocusAfterMove({ itemId, direction });
   };
 
-  // Once every move is answered, show the cached list (the last answer) unless
-  // a list request from before that answer may still overwrite it: then keep
-  // the answer's order, fetch once more after that request, and show the
-  // cache when a request made after the answer has settled.
+  // Once every change is answered, show the cached list (the last answer)
+  // unless a list request from before that answer may still overwrite it:
+  // then keep the answer's order and done states, fetch once more after that
+  // request, and show the cache when a request made after the answer has
+  // settled.
   useEffect(() => {
     if (settling === null) return;
     if (requestId !== settling.requestId) {
       if (!isFetching) {
         setShownOrder(null);
+        setShownDone(null);
         setSettling(null);
       }
       return;
     }
     if (!settling.wasInFlight) {
       setShownOrder(null);
+      setShownDone(null);
       setSettling(null);
       return;
     }
@@ -312,6 +389,9 @@ const List = () => {
   return (
     <div className="fixed-grid has-2-cols">
       <h1 className="title">List Manager - {list?.name}</h1>
+      <p aria-live="polite" data-testid="list-progress" tabIndex={-1}>
+        {progressText({ done: doneCount, total: items.length })}
+      </p>
       {failure !== null && (
         <p role="alert" className="notification is-danger is-light">
           {failure}
@@ -369,6 +449,14 @@ const List = () => {
           }}
           onDragEnd={endDrag}
         >
+            {/* Outside the rename and normal branches, so neither a check nor a rename remounts it and focus stays. */}
+            <input
+              type="checkbox"
+              aria-label={`${item.name} (${index + 1} of ${items.length}) done`}
+              checked={item.done === true}
+              onChange={() => toggleDone(item)}
+              className="mr-2"
+            />
             {beingRenamed ? (
               <div className="grid">
               <form onSubmit={handleSaveEditItem}>
@@ -404,7 +492,15 @@ const List = () => {
               </div>
             ) : (
               <div key={item.id} className="grid">
-                <div className="cell is-size-4 is-half">{item.name}</div>
+                <div className="cell is-size-4 is-half">
+                  <span style={item.done ? { textDecoration: 'line-through' } : undefined}>{item.name}</span>
+                  {item.done && item.done_at && (
+                    <>
+                      {' Done '}
+                      <time dateTime={item.done_at}>{doneTimeText(item.done_at)}</time>
+                    </>
+                  )}
+                </div>
                 <div className="cell">
                 <button
                   type="button"

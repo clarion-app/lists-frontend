@@ -225,3 +225,157 @@ describe('listsApi moveItem', () => {
     }
   });
 });
+
+describe('listsApi check marks', () => {
+  const MILK = { id: 'a1b2c3d4-0000-4000-8000-000000000001', name: 'Milk', done: false, done_at: null };
+  const EGGS = { id: 'a1b2c3d4-0000-4000-8000-000000000002', name: 'Eggs', done: false, done_at: null };
+  const OTHER_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+  const SAVED: ListType = { id: LIST_ID, name: 'Groceries', items: [MILK, EGGS], progress: { done: 0, total: 2 } };
+  const OTHER: ListType = {
+    id: OTHER_ID,
+    name: 'Hardware',
+    items: [{ id: 'b1b2c3d4-0000-4000-8000-000000000001', name: 'Nails', done: true, done_at: '2026-12-11T08:00:00Z' }],
+    progress: { done: 1, total: 1 },
+  };
+  const CHECKED: ListType = {
+    id: LIST_ID,
+    name: 'Groceries',
+    items: [MILK, { ...EGGS, done: true, done_at: '2026-12-12T10:00:00Z' }],
+    progress: { done: 1, total: 2 },
+  };
+  const LIST_URL = `/lists/${LIST_ID}`;
+
+  const cases: Array<[string, string, unknown]> = [
+    ['checkItem', `/lists/${LIST_ID}/items/${EGGS.id}/check`, { listId: LIST_ID, itemId: EGGS.id }],
+    ['uncheckItem', `/lists/${LIST_ID}/items/${EGGS.id}/uncheck`, { listId: LIST_ID, itemId: EGGS.id }],
+    ['uncheckAll', `/lists/${LIST_ID}/uncheck-all`, { listId: LIST_ID }],
+  ];
+
+  beforeEach(() => fakeBackend.reset());
+
+  function cachedList(store: ReturnType<typeof createTestStore>): unknown {
+    return listsApi.endpoints.getList.select(LIST_ID)(store.getState()).data;
+  }
+
+  function cachedLists(store: ReturnType<typeof createTestStore>): unknown {
+    return listsApi.endpoints.getLists.select(null)(store.getState()).data;
+  }
+
+  /** A store subscribed to `getList(LIST_ID)` and, when asked, to `getLists(null)`, after their first fetches. */
+  async function storeShowing(withLists: boolean) {
+    const store = createTestStore();
+    fakeBackend.on('GET', LIST_URL, { status: 200, data: SAVED });
+    fakeBackend.on('GET', '/lists', { status: 200, data: [SAVED, OTHER] });
+    store.dispatch(endpoints.getList.initiate(LIST_ID) as never);
+    if (withLists) store.dispatch(endpoints.getLists.initiate(null) as never);
+    await settle();
+    expect(cachedList(store)).toEqual(SAVED);
+    if (withLists) expect(cachedLists(store)).toEqual([SAVED, OTHER]);
+    return store;
+  }
+
+  for (const [name, path, arg] of cases) {
+    it(`${name} sends POST ${path.replace(LIST_ID, '{listId}').replace(EGGS.id, '{itemId}')} with no body`, async () => {
+      const store = createTestStore();
+      fakeBackend.on('POST', path, { status: 200, data: CHECKED });
+
+      await store.dispatch(endpoints[name].initiate(arg) as never);
+
+      expect(fakeBackend.requests.map((r) => ({ method: r.method, path: r.path, body: r.body }))).toEqual([
+        { method: 'POST', path, body: undefined },
+      ]);
+    });
+
+    it(`${name} writes the answer into getList and into the cached getLists entry, and fetches neither again`, async () => {
+      const store = await storeShowing(true);
+      fakeBackend.on('POST', path, { status: 200, data: CHECKED });
+
+      await store.dispatch(endpoints[name].initiate(arg) as never);
+      await settle();
+
+      expect(fakeBackend.calls('POST', path)).toHaveLength(1);
+      expect(cachedList(store)).toEqual(CHECKED);
+      expect(cachedLists(store), 'the list with that id is replaced, the other kept').toEqual([CHECKED, OTHER]);
+      expect(fakeBackend.calls('GET', LIST_URL)).toHaveLength(1);
+      expect(fakeBackend.calls('GET', '/lists')).toHaveLength(1);
+    });
+
+    it(`${name} writes the answer into getList and reads no lists when no getLists entry is cached`, async () => {
+      const store = await storeShowing(false);
+      fakeBackend.on('POST', path, { status: 200, data: CHECKED });
+
+      await store.dispatch(endpoints[name].initiate(arg) as never);
+      await settle();
+
+      expect(cachedList(store)).toEqual(CHECKED);
+      expect(cachedLists(store)).toBeUndefined();
+      expect(fakeBackend.calls('GET', LIST_URL)).toHaveLength(1);
+      expect(fakeBackend.calls('GET', '/lists')).toHaveLength(0);
+    });
+
+    it(`${name} makes a subscribed getList fetch again after an HTTP failure`, async () => {
+      const store = await storeShowing(false);
+      fakeBackend.on('POST', path, { status: 503, data: { message: 'The change could not be saved. Nothing was changed.' } });
+
+      await store.dispatch(endpoints[name].initiate(arg) as never);
+      await settle();
+
+      expect(fakeBackend.calls('POST', path)).toHaveLength(1);
+      expect(fakeBackend.calls('GET', LIST_URL)).toHaveLength(2);
+      expect(cachedList(store)).toEqual(SAVED);
+    });
+
+    it(`${name} makes a subscribed getList fetch again after a connection failure`, async () => {
+      const store = await storeShowing(false);
+      fakeBackend.on('POST', path, connectionFailure());
+
+      await store.dispatch(endpoints[name].initiate(arg) as never);
+      await settle();
+
+      expect(fakeBackend.calls('POST', path)).toHaveLength(1);
+      expect(fakeBackend.calls('GET', LIST_URL)).toHaveLength(2);
+    });
+  }
+
+  it('moveItem now also replaces the list in the cached getLists entry, with no following GET', async () => {
+    const store = await storeShowing(true);
+    const moved: ListType = { id: LIST_ID, name: 'Groceries', items: [EGGS, MILK], progress: { done: 0, total: 2 } };
+    const moveUrl = `/lists/${LIST_ID}/items/${EGGS.id}/move`;
+    fakeBackend.on('POST', moveUrl, { status: 200, data: moved });
+
+    await store.dispatch(endpoints.moveItem.initiate({ listId: LIST_ID, itemId: EGGS.id, place: { to: 'first' } }) as never);
+    await settle();
+
+    expect(cachedList(store)).toEqual(moved);
+    expect(cachedLists(store)).toEqual([moved, OTHER]);
+    expect(fakeBackend.calls('GET', LIST_URL)).toHaveLength(1);
+    expect(fakeBackend.calls('GET', '/lists')).toHaveLength(1);
+  });
+
+  it('exports the three check mark hooks and keeps every earlier endpoint and hook', () => {
+    const exported = slice as unknown as Record<string, unknown>;
+    for (const endpoint of ['checkItem', 'uncheckItem', 'uncheckAll']) {
+      expect(endpoints[endpoint], `endpoint ${endpoint}`).toBeDefined();
+    }
+    for (const hook of ['useCheckItemMutation', 'useUncheckItemMutation', 'useUncheckAllMutation']) {
+      expect(typeof exported[hook], `hook ${hook}`).toBe('function');
+    }
+    for (const endpoint of ['getLists', 'getList', 'createList', 'updateList', 'deleteList', 'cloneList', 'addItem', 'renameItem', 'removeItem', 'moveItem']) {
+      expect(endpoints[endpoint], `endpoint ${endpoint}`).toBeDefined();
+    }
+    for (const hook of [
+      'useGetListsQuery',
+      'useGetListQuery',
+      'useCreateListMutation',
+      'useUpdateListMutation',
+      'useDeleteListMutation',
+      'useCloneListMutation',
+      'useAddItemMutation',
+      'useRenameItemMutation',
+      'useRemoveItemMutation',
+      'useMoveItemMutation',
+    ]) {
+      expect(typeof exported[hook], `hook ${hook}`).toBe('function');
+    }
+  });
+});
