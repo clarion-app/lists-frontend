@@ -12,6 +12,10 @@
  * by "METHOD /path" (or a path pattern) and reads back every request the slice
  * made: method, path and body.
  *
+ * A handler may also return a `Promise` of a reply: a held reply (see
+ * `holdReply()`) lets a test look at the screen while the request is still
+ * unanswered, then resolve it.
+ *
  * This module must not import the slice (it is loaded by the mock factory the
  * slice itself depends on).
  */
@@ -41,7 +45,7 @@ export interface RawErrorReply {
 
 export type FakeReply = HttpReply | RawErrorReply;
 
-type Handler = FakeReply | ((request: FakeRequest) => FakeReply);
+type Handler = FakeReply | ((request: FakeRequest) => FakeReply | Promise<FakeReply>);
 
 type HandleResult = { data: unknown } | { error: unknown };
 
@@ -60,6 +64,30 @@ export function parsingError(originalStatus: number, data = ''): RawErrorReply {
   return {
     error: { status: 'PARSING_ERROR', originalStatus, data, error: 'SyntaxError: Unexpected end of JSON input' },
   };
+}
+
+/** A reply the test gives later: return `promise` from a handler, then call `resolve`. */
+export interface HeldReply {
+  promise: Promise<FakeReply>;
+  resolve: (reply: FakeReply) => void;
+  /** True once `resolve` was called. */
+  readonly resolved: boolean;
+}
+
+export function holdReply(): HeldReply {
+  let resolveReply!: (reply: FakeReply) => void;
+  const promise = new Promise<FakeReply>((resolve) => {
+    resolveReply = resolve;
+  });
+  const held = {
+    promise,
+    resolved: false,
+    resolve: (reply: FakeReply) => {
+      held.resolved = true;
+      resolveReply(reply);
+    },
+  };
+  return held;
 }
 
 class FakeBackend {
@@ -95,7 +123,8 @@ class FakeBackend {
     return this.requests.filter((r) => r.method !== 'GET');
   }
 
-  handle(args: unknown): HandleResult {
+  /** Records the request at once (before any held reply is given), then answers it. */
+  handle(args: unknown): Promise<HandleResult> {
     const a = (typeof args === 'string' ? { url: args } : (args ?? {})) as {
       url?: string;
       method?: string;
@@ -114,17 +143,23 @@ class FakeBackend {
       this.routes.get(`${request.method} ${request.path}`) ??
       this.patternRoutes.find((r) => r.method === request.method && r.pattern.test(request.path))?.handler;
     if (!handler) {
-      return { error: { status: 404, data: { message: `unscripted ${request.method} ${request.path}` } } };
+      return Promise.resolve({
+        error: { status: 404, data: { message: `unscripted ${request.method} ${request.path}` } },
+      });
     }
     const reply = typeof handler === 'function' ? handler(request) : handler;
-    if ('error' in reply) {
-      return { error: reply.error };
-    }
-    if (reply.status >= 400) {
-      return { error: { status: reply.status, data: reply.data ?? null } };
-    }
-    return { data: reply.data ?? null };
+    return Promise.resolve(reply).then(toResult);
   }
+}
+
+function toResult(reply: FakeReply): HandleResult {
+  if ('error' in reply) {
+    return { error: reply.error };
+  }
+  if (reply.status >= 400) {
+    return { error: { status: reply.status, data: reply.data ?? null } };
+  }
+  return { data: reply.data ?? null };
 }
 
 export const fakeBackend = new FakeBackend();

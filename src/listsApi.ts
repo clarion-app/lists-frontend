@@ -16,6 +16,9 @@ export interface ListType {
   items: ListItemType[];
 }
 
+/** Where a moved item goes: first, last, or just before or after another item of the list. */
+export type MovePlace = { to: 'first' | 'last' } | { before: string } | { after: string };
+
 export const listsApi = createApi({
   reducerPath: 'listsApi',
   baseQuery: createBaseQuery({ routePrefix: '/api/clarion-app/lists', backendConfig: backend }),
@@ -78,6 +81,25 @@ export const listsApi = createApi({
       }),
       invalidatesTags: ['List'],
     }),
+    // A move answers the whole list in its saved order. That answer goes
+    // straight into the cached list, so a long list is not read again after
+    // every move; only a failed move refetches, to show the list as saved.
+    moveItem: builder.mutation<ListType, { listId: string; itemId: string; place: MovePlace }>({
+      query: ({ listId, itemId, place }) => ({
+        url: `/lists/${listId}/items/${itemId}/move`,
+        method: 'POST',
+        body: place,
+      }),
+      async onQueryStarted({ listId }, { dispatch, queryFulfilled }) {
+        try {
+          const { data } = await queryFulfilled;
+          dispatch(listsApi.util.updateQueryData('getList', listId, () => data));
+        } catch {
+          // A failed move invalidates the list instead (see invalidatesTags).
+        }
+      },
+      invalidatesTags: (_result, error) => (error ? ['List'] : []),
+    }),
     cloneList: builder.mutation<ListType, string>({
       query: (id) => ({
         url: `/lists/${id}/clone`,
@@ -98,4 +120,5 @@ export const {
   useAddItemMutation,
   useRenameItemMutation,
   useRemoveItemMutation,
+  useMoveItemMutation,
 } = listsApi;
