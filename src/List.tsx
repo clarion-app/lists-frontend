@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useStore } from 'react-redux';
 import { progressText } from './progress';
@@ -177,6 +177,14 @@ const List = () => {
   const [refusal, setRefusal] = useState<{ input: 'add' | 'rename'; message: string } | null>(null);
   /** The last failed change, until the next successful one. */
   const [failure, setFailure] = useState<string | null>(null);
+  /** While Uncheck all is being asked about: how many check marks were shown when it was asked. */
+  const [uncheckAllAsked, setUncheckAllAsked] = useState<number | null>(null);
+  /** Where focus goes once the Uncheck all question has closed. */
+  const focusAfterQuestion = useRef<'opener' | 'progress' | null>(null);
+  const uncheckAllOpener = useRef<HTMLButtonElement>(null);
+  const questionCancel = useRef<HTMLButtonElement>(null);
+  const progressLine = useRef<HTMLParagraphElement>(null);
+  const questionId = useId();
 
   const succeeded = () => {
     setFailure(null);
@@ -314,6 +322,37 @@ const List = () => {
     void sendChanges();
   };
 
+  /** Close the Uncheck all question with nothing changed. */
+  const cancelUncheckAll = () => {
+    focusAfterQuestion.current = 'opener';
+    setUncheckAllAsked(null);
+  };
+
+  /** Show every item unchecked at once and queue the one request that clears them on the server. */
+  const confirmUncheckAll = () => {
+    if (!list) return;
+    focusAfterQuestion.current = 'progress';
+    setUncheckAllAsked(null);
+    setShownDone(new Map(items.map((item) => [item.id, null])));
+    setSettling(null);
+    queue.current.push({ kind: 'uncheckAll', listId: list.id });
+    void sendChanges();
+  };
+
+  // Opening the question puts focus on its Cancel; closing it puts focus back
+  // on the button (cancelled) or on the progress line (confirmed, since the
+  // button is then disabled).
+  useEffect(() => {
+    if (uncheckAllAsked !== null) {
+      questionCancel.current?.focus();
+      return;
+    }
+    const target = focusAfterQuestion.current;
+    focusAfterQuestion.current = null;
+    if (target === 'opener') uncheckAllOpener.current?.focus();
+    else if (target === 'progress') progressLine.current?.focus();
+  }, [uncheckAllAsked]);
+
   const moveOnePlace = (itemId: string, index: number, direction: Direction) => {
     moveTo(itemId, direction === 'up' ? index - 1 : index + 1);
     setFocusAfterMove({ itemId, direction });
@@ -389,9 +428,43 @@ const List = () => {
   return (
     <div className="fixed-grid has-2-cols">
       <h1 className="title">List Manager - {list?.name}</h1>
-      <p aria-live="polite" data-testid="list-progress" tabIndex={-1}>
+      <p aria-live="polite" data-testid="list-progress" tabIndex={-1} ref={progressLine}>
         {progressText({ done: doneCount, total: items.length })}
       </p>
+      <button
+        type="button"
+        ref={uncheckAllOpener}
+        disabled={doneCount === 0}
+        onClick={() => setUncheckAllAsked(doneCount)}
+        className="button is-small"
+      >
+        Uncheck all
+      </button>
+      {uncheckAllAsked !== null && (
+        <div
+          role="alertdialog"
+          aria-labelledby={questionId}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              cancelUncheckAll();
+            }
+          }}
+          className="notification is-warning is-light"
+        >
+          <p id={questionId}>
+            {`Uncheck all items in "${list?.name ?? ''}"? This clears ${uncheckAllAsked} ${
+              uncheckAllAsked === 1 ? 'check mark' : 'check marks'
+            }.`}
+          </p>
+          <button type="button" onClick={confirmUncheckAll} className="button is-small is-danger mr-2">
+            Uncheck all
+          </button>
+          <button type="button" ref={questionCancel} onClick={cancelUncheckAll} className="button is-small">
+            Cancel
+          </button>
+        </div>
+      )}
       {failure !== null && (
         <p role="alert" className="notification is-danger is-light">
           {failure}
