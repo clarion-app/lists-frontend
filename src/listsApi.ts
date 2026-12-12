@@ -5,6 +5,9 @@ import { backend } from './config';
 export interface ListItemType {
   id: string;
   name: string;
+  /** The item's stored place; informational only, the server's array order is the list's order. */
+  position?: number | null;
+  item_list_id?: string;
 }
 
 export interface ListType {
@@ -49,6 +52,32 @@ export const listsApi = createApi({
       }),
       invalidatesTags: ['List'],
     }),
+    // The three single-item changes invalidate the list whatever the outcome
+    // (RTK Query applies a static tag list after a failure too), so the screen
+    // always shows the list as it is saved.
+    addItem: builder.mutation<ListItemType, { listId: string; name: string }>({
+      query: ({ listId, name }) => ({
+        url: `/lists/${listId}/items`,
+        method: 'POST',
+        body: { name },
+      }),
+      invalidatesTags: ['List'],
+    }),
+    renameItem: builder.mutation<ListItemType, { listId: string; itemId: string; name: string }>({
+      query: ({ listId, itemId, name }) => ({
+        url: `/lists/${listId}/items/${itemId}`,
+        method: 'PATCH',
+        body: { name },
+      }),
+      invalidatesTags: ['List'],
+    }),
+    removeItem: builder.mutation<void, { listId: string; itemId: string }>({
+      query: ({ listId, itemId }) => ({
+        url: `/lists/${listId}/items/${itemId}`,
+        method: 'DELETE',
+      }),
+      invalidatesTags: ['List'],
+    }),
     cloneList: builder.mutation<ListType, string>({
       query: (id) => ({
         url: `/lists/${id}/clone`,
@@ -66,4 +95,7 @@ export const {
   useUpdateListMutation,
   useDeleteListMutation,
   useCloneListMutation,
+  useAddItemMutation,
+  useRenameItemMutation,
+  useRemoveItemMutation,
 } = listsApi;
