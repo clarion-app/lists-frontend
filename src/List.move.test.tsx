@@ -181,6 +181,22 @@ function dropTargets(): { before: HTMLElement[]; after: HTMLElement[] } {
   };
 }
 
+/**
+ * The line a row shows as the drop indicator, read from its rendered style: a
+ * line along its top edge ('above'), along its bottom edge ('below'), or none.
+ * The class alone is not seen in a browser unless a stylesheet styles it, and
+ * this package ships none.
+ */
+function indicatorLine(element: HTMLElement): 'above' | 'below' | null {
+  const shadow = getComputedStyle(element).boxShadow;
+  const match = /inset\s+0(?:px)?\s+(-?\d+)px/.exec(shadow ?? '');
+  if (!match) return null;
+  const y = Number(match[1]);
+  if (y > 0) return 'above';
+  if (y < 0) return 'below';
+  return null;
+}
+
 async function tabTo(user: ReturnType<typeof userEvent.setup>, target: HTMLElement): Promise<void> {
   for (let i = 0; i < 60 && document.activeElement !== target; i++) {
     await user.tab();
@@ -390,6 +406,32 @@ describe('List screen: moving items', () => {
     await settle();
     expect(moves()).toEqual([{ itemId: MILK.id, body: { after: BREAD.id } }]);
     expect(dropTargets()).toEqual({ before: [], after: [] });
+  });
+
+  it('shows a visible line on the side the dragged item will land, and only while dragging over that row', async () => {
+    serverItems = [MILK, EGGS, BREAD, BUTTER];
+    serveMoves();
+    await renderList();
+    const dt = dataTransfer();
+    const lines = () => ['Milk', 'Eggs', 'Bread', 'Butter'].map((name) => indicatorLine(row(name)));
+
+    expect(lines()).toEqual([null, null, null, null]);
+
+    // Eggs dragged: over Butter (below it) it lands after Butter, a line under Butter.
+    fireEvent.dragStart(row('Eggs'), { dataTransfer: dt });
+    fireEvent.dragOver(row('Eggs'), { dataTransfer: dt });
+    expect(lines()).toEqual([null, null, null, null]);
+    fireEvent.dragOver(row('Butter'), { dataTransfer: dt });
+    expect(lines()).toEqual([null, null, null, 'below']);
+
+    // Over Milk (above it) it lands before Milk, a line above Milk.
+    fireEvent.dragOver(row('Milk'), { dataTransfer: dt });
+    expect(lines()).toEqual(['above', null, null, null]);
+
+    fireEvent.dragEnd(row('Eggs'), { dataTransfer: dt });
+    expect(lines()).toEqual([null, null, null, null]);
+    await settle();
+    expect(writes()).toEqual([]);
   });
 
   it('marks only the row under the dragged item, never the dragged row itself', async () => {
@@ -703,4 +745,87 @@ describe('List screen: moving items', () => {
     await waitFor(() => expect(screen.queryByText('Milk')).not.toBeInTheDocument());
     expect(alertTexts()).toEqual([`${NOT_MOVED} No list with this id.`]);
   });
+
+  // -----------------------------------------------------------------
+  // a browser-like sequence: a drag, then key presses, replies held
+  // -----------------------------------------------------------------
+
+  it('a drag followed by key presses on Move up, with every reply held, shows each move at once, sends them one at a time in order and keeps focus', async () => {
+    serverItems = [MILK, EGGS, BREAD, BUTTER];
+    const pending = holdMoves();
+    const { user } = await renderList();
+    const dt = dataTransfer();
+
+    fireEvent.mouseDown(row('Butter'));
+    fireEvent.dragStart(row('Butter'), { dataTransfer: dt });
+    fireEvent.dragOver(row('Butter'), { dataTransfer: dt });
+    fireEvent.dragEnter(row('Bread'), { dataTransfer: dt });
+    fireEvent.dragOver(row('Bread'), { dataTransfer: dt });
+    fireEvent.dragLeave(row('Bread'), { dataTransfer: dt });
+    fireEvent.dragEnter(row('Eggs'), { dataTransfer: dt });
+    fireEvent.dragOver(row('Eggs'), { dataTransfer: dt });
+    expect(row('Eggs')).toHaveClass('is-drop-target-before');
+    fireEvent.drop(row('Eggs'), { dataTransfer: dt });
+    fireEvent.dragEnd(row('Butter'), { dataTransfer: dt });
+    expect(shownNames()).toEqual(['Milk', 'Butter', 'Eggs', 'Bread']);
+    expect(dropTargets()).toEqual({ before: [], after: [] });
+
+    await tabTo(user, moveButton('Bread', 4, 4, 'up'));
+    await user.keyboard('{Enter}');
+    expect(shownNames()).toEqual(['Milk', 'Butter', 'Bread', 'Eggs']);
+    expect(document.activeElement).toBe(moveButton('Bread', 3, 4, 'up'));
+    await user.keyboard('{Enter}');
+    expect(shownNames()).toEqual(['Milk', 'Bread', 'Butter', 'Eggs']);
+    expect(document.activeElement).toBe(moveButton('Bread', 2, 4, 'up'));
+    // At the top its Move up is disabled, so focus goes to its Move down.
+    await user.keyboard('{Enter}');
+    expect(shownNames()).toEqual(['Bread', 'Milk', 'Butter', 'Eggs']);
+    expect(moveButton('Bread', 1, 4, 'up')).toBeDisabled();
+    expect(document.activeElement).toBe(moveButton('Bread', 1, 4, 'down'));
+    await settle();
+    expect(moves()).toEqual([{ itemId: BUTTER.id, body: { after: MILK.id } }]);
+
+    const expectedBodies = [
+      { itemId: BREAD.id, body: { after: BUTTER.id } },
+      { itemId: BREAD.id, body: { after: MILK.id } },
+      { itemId: BREAD.id, body: { to: 'first' } },
+    ];
+    for (let i = 0; i < expectedBodies.length; i++) {
+      pending[i].held.resolve(moveOnServer(pending[i].request));
+      await waitFor(() => expect(moves()).toHaveLength(i + 2));
+      await settle();
+      expect(moves(), `only one move is under way after reply ${i + 1}`).toHaveLength(i + 2);
+      expect(moves()[i + 1]).toEqual(expectedBodies[i]);
+      expect(shownNames(), `an earlier answer does not undo the later moves on screen (reply ${i + 1})`).toEqual(['Bread', 'Milk', 'Butter', 'Eggs']);
+    }
+    pending[3].held.resolve(moveOnServer(pending[3].request));
+    await settle();
+    expect(shownNames()).toEqual(['Bread', 'Milk', 'Butter', 'Eggs']);
+    expect(serverItems.map((i) => i.name)).toEqual(['Bread', 'Milk', 'Butter', 'Eggs']);
+    expect(document.activeElement).toBe(moveButton('Bread', 1, 4, 'down'));
+    expect(getCount()).toBe(1);
+  });
+
+  it('an item added while a move is unanswered is shown at the end, after the moved order', async () => {
+    const pending = holdMoves();
+    fakeBackend.on('POST', ITEMS_URL, (request) => {
+      const created = { id: JAM.id, name: (request.body as { name: string }).name };
+      serverItems = [...serverItems, created];
+      return { status: 201, data: created };
+    });
+    const { user } = await renderList();
+
+    await user.click(moveButton('Bread', 3, 3, 'up'));
+    await user.type(screen.getByPlaceholderText('New item name'), 'Jam');
+    await user.click(screen.getByRole('button', { name: 'Add Item' }));
+    await settle();
+    expect(shownNames().slice(0, 3), 'the move is still shown while its answer is held').toEqual(['Milk', 'Bread', 'Eggs']);
+
+    pending[0].held.resolve(moveOnServer(pending[0].request));
+    await waitFor(() => expect(shownNames()).toEqual(['Milk', 'Bread', 'Eggs', 'Jam']));
+    await settle();
+    expect(shownNames()).toEqual(['Milk', 'Bread', 'Eggs', 'Jam']);
+    expect(moves()).toEqual([{ itemId: BREAD.id, body: { after: MILK.id } }]);
+  });
+
 });

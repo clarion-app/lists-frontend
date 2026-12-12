@@ -87,6 +87,18 @@ function placeAt(order: string[], index: number): MovePlace {
 type Direction = 'up' | 'down';
 
 /**
+ * The drop indicator itself: a line along the edge of the target row where the
+ * dragged item will land (top edge: just before it; bottom edge: just after
+ * it). Drawn inline, because the package ships no stylesheet and the host's
+ * styles know nothing of the target classes; an inset shadow moves nothing on
+ * the page.
+ */
+const DROP_LINE = {
+  before: { boxShadow: 'inset 0 3px 0 0 #485fc7' },
+  after: { boxShadow: 'inset 0 -3px 0 0 #485fc7' },
+} as const;
+
+/**
  * After the moves have all been answered, the list request that might still
  * bring an older order: the one current when the last answer was written.
  * Its result is from before that answer whenever it was still in flight then.
@@ -325,11 +337,13 @@ const List = () => {
       </form>
         {items.map((item, index) => {
           const beingRenamed = editItem !== null && editItem.id === item.id;
-          const targetClass = dropTarget?.itemId === item.id ? ` is-drop-target-${dropTarget.side}` : '';
+          const target = dropTarget?.itemId === item.id ? dropTarget.side : null;
+          const targetClass = target !== null ? ` is-drop-target-${target}` : '';
           return (
         <div
           key={item.id}
           className={`mb-2${targetClass}`}
+          style={target !== null ? DROP_LINE[target] : undefined}
           draggable={!beingRenamed}
           onDragStart={(e) => {
             if (beingRenamed) return;
